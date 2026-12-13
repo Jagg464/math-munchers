@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
-import { W, H, GRID, START_LIVES, MAX_LIVES, ADAPT, ENEMY, TIERS } from '../config.js';
+import { W, H, GRID, ADAPT, ENEMY, TIERS } from '../config.js';
 import { levelConfig, makeRule, effectiveRating, ratingAfterLevel, tierIndex, clampRating } from '../logic/levels.js';
-import { buildBoard, shuffle, pick } from '../logic/rules.js';
+import { buildBoard, shuffle, pick, replacementTile, answerLine } from '../logic/rules.js';
 import { getStartRating, setStartRating, recordFact, recordRule, weakFacts, ruleWeights, noteLevelDone } from '../logic/progress.js';
 import { Starfield } from '../ui/Starfield.js';
 import { txt, panel, makeButton } from '../ui/ui.js';
@@ -15,7 +15,7 @@ const SHIP_OFFSET = { x: 50, y: 30 }; // ship rides on the corner so the number 
 export function newRun() {
   const rating = getStartRating(); // saved from the last game (a bit lower than where it ended)
   return {
-    level: 1, score: 0, lives: START_LIVES, totalCorrect: 0, totalWrong: 0, bestCombo: 0,
+    level: 1, score: 0, totalCorrect: 0, totalWrong: 0, totalBumps: 0, bestCombo: 0,
     rating, startRating: rating, lastEff: 0, lastRule: null, beaten: [],
   };
 }
@@ -52,7 +52,6 @@ export default class GameScene extends Phaser.Scene {
     this.paused = false;
     this.ended = false;
     this.moving = false;
-    this.invulnUntil = 0;
     this.freezeUntil = 0;
     this.enemies = [];
     // scene objects are reused between levels, so reset every per-level field
@@ -60,7 +59,12 @@ export default class GameScene extends Phaser.Scene {
     this.introClosing = false;
     this.explain = null;
     this.pauseOverlay = null;
-    this.down = null;
+    this.gestures = new Map(); // pointer id -> where that finger/mouse went down
+    this.munchKeyLock = false; // a held Space/Enter must be released before it can munch
+    this.answerCard = null;
+    this.prevPos = null;       // the cell the ship came from (used to knock it back after a bump)
+    this.bumpGuardUntil = 0;
+    this.quitConfirm = null;
     this.lastTb = null;
 
     this.starfield = new Starfield(this);
@@ -86,7 +90,7 @@ export default class GameScene extends Phaser.Scene {
   inGrid(x, y) {
     return x >= GRID.x0 && y >= GRID.y0 && x < GRID.x0 + GRID.cols * GRID.cw && y < GRID.y0 + GRID.rows * GRID.ch;
   }
-  canAct() { return this.started && !this.paused && !this.ended; }
+  canAct() { return this.started && !this.paused && !this.ended && !this.answerCard && !this.quitConfirm; }
 
   // ---------- build ----------
   createGrid(tiles) {
@@ -164,9 +168,7 @@ export default class GameScene extends Phaser.Scene {
     this.scoreText = d(txt(this, 150, 34, '', 24, '#ffffff').setOrigin(0, 0.5));
     this.comboText = d(txt(this, 360, 34, '', 24, '#ffd23f').setOrigin(0, 0.5));
     this.timeText = d(txt(this, 590, 34, '', 22, '#80ffdb').setOrigin(0, 0.5));
-    d(txt(this, 762, 34, 'SHIPS', 20, '#b8b5ff').setOrigin(0, 0.5));
-    this.lifeIcons = [];
-    for (let i = 0; i < MAX_LIVES; i++) this.lifeIcons.push(d(this.add.image(852 + i * 26, 34, 'ship').setScale(0.28)));
+    d(this.add.image(940, 34, 'ship').setScale(0.34).setAngle(90)); // just decoration now: there are no lives
 
     d(txt(this, 76, 98, 'MISSION', 18, '#ffffff', { strokeThickness: 4 }).setOrigin(0, 0.5));
     const rl = this.rule.text.length; // long missions get a smaller font so they never touch the side labels
@@ -180,10 +182,20 @@ export default class GameScene extends Phaser.Scene {
     g.fillStyle(0x140c3d, 0.75); g.fillRoundedRect(12, 694, W - 24, 100, 20);
     const pad = [['◀', -1, 0, 70], ['▲', 0, -1, 160], ['▼', 0, 1, 250], ['▶', 1, 0, 340]];
     pad.forEach(([s, dc, dr, x]) => makeButton(this, x, y, 80, 76, s, () => this.tryMove(dc, dr), { color: 0x4361ee, fontSize: 34, silent: true }));
-    this.pauseBtn = makeButton(this, 520, y, 120, 64, 'PAUSE', () => this.togglePause(), { color: 0x7b2cbf, fontSize: 24 });
-    this.soundBtn = makeButton(this, 660, y, 120, 64, '', () => { sfx.toggleMute(); this.refreshSound(); }, { color: 0x7b2cbf, fontSize: 22, silent: true });
+    this.pauseBtn = makeButton(this, 445, y, 100, 64, 'PAUSE', () => this.togglePause(), { color: 0x7b2cbf, fontSize: 22 });
+    this.soundBtn = makeButton(this, 553, y, 104, 64, '', () => { sfx.toggleMute(); this.refreshSound(); }, { color: 0x7b2cbf, fontSize: 18, silent: true });
     this.refreshSound();
-    makeButton(this, 875, y, 230, 80, 'MUNCH!', () => this.munch(), { color: 0xff6b35, fontSize: 38, silent: true });
+    makeButton(this, 661, y, 100, 64, 'MENU', () => this.askQuit(), { color: 0x5a189a, fontSize: 22 });
+    // The ONLY touch way to munch. It acts on release (a real tap), and never while a finger is sliding.
+    this.munchBtn = makeButton(this, 875, y, 230, 80, 'MUNCH!', () => {}, { color: 0xff6b35, fontSize: 38, silent: true });
+    this.munchBtn.off('pointerdown');
+    this.munchBtn.on('pointerup', (pointer) => {
+      const g = this.gestures.get(pointer.id);
+      if (!g || !g.onMunch) return;            // the press did not start on this button (e.g. a swipe that ended here)
+      if (Math.hypot(pointer.x - g.x, pointer.y - g.y) > 40) return; // a slide, not a tap
+      this.tweens.add({ targets: this.munchBtn, scale: 0.92, duration: 70, yoyo: true });
+      this.munch();
+    });
   }
 
   refreshSound() { this.soundBtn.setLabel(sfx.isMuted() ? 'SOUND OFF' : 'SOUND ON'); }
@@ -204,40 +216,84 @@ export default class GameScene extends Phaser.Scene {
   setupInput() {
     const kb = this.input.keyboard;
     kb.addCapture('UP,DOWN,LEFT,RIGHT,SPACE,W,A,S,D');
-    kb.on('keydown', (e) => {
-      if (!this.started && !this.ended) {
-        if (['Space', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) this.beginLevel();
-        return;
-      }
-      switch (e.code) {
-        case 'ArrowUp': case 'KeyW': this.tryMove(0, -1); break;
-        case 'ArrowDown': case 'KeyS': this.tryMove(0, 1); break;
-        case 'ArrowLeft': case 'KeyA': this.tryMove(-1, 0); break;
-        case 'ArrowRight': case 'KeyD': this.tryMove(1, 0); break;
-        case 'Space': case 'Enter': if (!e.repeat) this.munch(); break;
-        case 'KeyP': case 'Escape': this.togglePause(); break;
-        case 'KeyM': sfx.toggleMute(); this.refreshSound(); break;
-        default:
-      }
+    kb.on('keydown', (e) => this.onKey(e));
+    kb.on('keyup', (e) => {
+      if (e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter') this.munchKeyLock = false;
     });
+    // if the window loses focus while a key is held, the keyup may never arrive
+    this.game.events.on('blur', () => { this.munchKeyLock = false; });
 
-    this.input.on('pointerdown', (p) => { this.down = { x: p.x, y: p.y }; });
-    this.input.on('pointerup', (p) => {
-      const d = this.down;
-      this.down = null;
-      if (!this.started && !this.ended) { this.beginLevel(); return; }
-      if (!d || !this.canAct() || !this.inGrid(d.x, d.y)) return;
-      const dx = p.x - d.x, dy = p.y - d.y;
-      if (Math.hypot(dx, dy) > 40) { // swipe
-        if (Math.abs(dx) > Math.abs(dy)) this.tryMove(Math.sign(dx), 0); else this.tryMove(0, Math.sign(dy));
-        return;
-      }
-      const c = Math.floor((p.x - GRID.x0) / GRID.cw), r = Math.floor((p.y - GRID.y0) / GRID.ch);
-      if (!this.inBounds(c, r)) return;
-      if (c === this.player.c && r === this.player.r) { this.munch(); return; }
-      const ddx = c - this.player.c, ddy = r - this.player.r;
-      if (Math.abs(ddx) >= Math.abs(ddy)) this.tryMove(Math.sign(ddx), 0); else this.tryMove(0, Math.sign(ddy));
+    this.input.on('pointerdown', (p) => {
+      const b = this.munchBtn;
+      const onMunch = Math.abs(p.x - b.x) <= b.width / 2 && Math.abs(p.y - b.y) <= b.height / 2;
+      this.gestures.set(p.id, { x: p.x, y: p.y, onMunch, moved: false });
     });
+    this.input.on('pointermove', (p) => {
+      const g = this.gestures.get(p.id);
+      if (g && Math.hypot(p.x - g.x, p.y - g.y) > 40) g.moved = true;
+    });
+    this.input.on('pointerup', (p) => this.onPointerUp(p));
+    this.input.on('pointerupoutside', (p) => { this.gestures.delete(p.id); });
+    this.input.on('gameout', () => { this.gestures.clear(); });
+  }
+
+  onKey(e) {
+    const isMunchKey = e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter';
+    if (this.quitConfirm) {
+      if (e.code === 'Escape') this.closeQuit();
+      return;
+    }
+    if (this.answerCard) { // any key press (not a held repeat) closes the answer card, nothing else happens
+      if (!e.repeat && (isMunchKey || e.code === 'Escape')) this.dismissAnswer(); // arrows neither move nor close it
+      return;
+    }
+    if (!this.started && !this.ended) {
+      if (['Space', 'Enter', 'NumpadEnter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+        this.beginLevel();
+        if (isMunchKey) this.munchKeyLock = true; // holding it down must not munch the first tile
+      }
+      return;
+    }
+    switch (e.code) {
+      case 'ArrowUp': case 'KeyW': this.tryMove(0, -1); break;
+      case 'ArrowDown': case 'KeyS': this.tryMove(0, 1); break;
+      case 'ArrowLeft': case 'KeyA': this.tryMove(-1, 0); break;
+      case 'ArrowRight': case 'KeyD': this.tryMove(1, 0); break;
+      // munch only on a fresh press: auto-repeat while the key is held is ignored
+      case 'Space': case 'Enter': case 'NumpadEnter':
+        if (!e.repeat && !this.munchKeyLock) this.munch();
+        break;
+      case 'KeyP': case 'Escape': this.togglePause(); break;
+      case 'KeyM': sfx.toggleMute(); this.refreshSound(); break;
+      default:
+    }
+  }
+
+  /**
+   * Touch / mouse on the asteroid field only ever MOVES the ship (tap a rock, or swipe).
+   * It never munches: munching needs the MUNCH! button, Space or Enter.
+   */
+  onPointerUp(p) {
+    const g = this.gestures.get(p.id);
+    this.gestures.delete(p.id);
+    if (this.answerCard) { // a tap closes the answer card
+      if (this.time.now - this.answerCard.shownAt > 350) this.dismissAnswer();
+      return;
+    }
+    if (!this.started && !this.ended) { this.beginLevel(); return; }
+    if (!g || g.onMunch || !this.canAct() || !this.inGrid(g.x, g.y)) return;
+    const dx = p.x - g.x, dy = p.y - g.y;
+    if (g.moved || Math.hypot(dx, dy) > 40) { // swipe: move in the swipe direction
+      if (Math.hypot(dx, dy) < 12) return;
+      if (Math.abs(dx) > Math.abs(dy)) this.tryMove(Math.sign(dx), 0); else this.tryMove(0, Math.sign(dy));
+      return;
+    }
+    // a tap: use where the finger went DOWN, so a little finger roll does not pick a neighbour
+    const c = Math.floor((g.x - GRID.x0) / GRID.cw), r = Math.floor((g.y - GRID.y0) / GRID.ch);
+    if (!this.inBounds(c, r)) return;
+    if (c === this.player.c && r === this.player.r) return; // tapping your own rock does nothing
+    const ddx = c - this.player.c, ddy = r - this.player.r;
+    if (Math.abs(ddx) >= Math.abs(ddy)) this.tryMove(Math.sign(ddx), 0); else this.tryMove(0, Math.sign(ddy));
   }
 
   // ---------- level flow ----------
@@ -315,6 +371,7 @@ export default class GameScene extends Phaser.Scene {
       this.tweens.add({ targets: this.ship, x: this.ship.x + dc * 8, y: this.ship.y + dr * 8, duration: 60, yoyo: true });
       return;
     }
+    this.prevPos = { c: this.player.c, r: this.player.r };
     this.player.c = nc;
     this.player.r = nr;
     this.stepsSince++;
@@ -365,51 +422,112 @@ export default class GameScene extends Phaser.Scene {
       this.updateHud();
       if (this.remaining === 0) this.levelClear();
     } else {
-      this.levelWrong++;
-      this.run.totalWrong++;
-      this.combo = 0;
-      this.lastMunchAt = this.elapsed;
-      this.stepsSince = 0;
-      recordFact(cell.tile, false);
-      recordRule(this.rule.id, false);
-      cell.rock.setTint(0xff6b6b);
-      this.time.delayedCall(450, () => cell.rock.clearTint());
-      this.tweens.add({ targets: cell.cont, x: x + 8, duration: 50, yoyo: true, repeat: 3, onComplete: () => cell.cont.setX(x) });
-      this.cameras.main.shake(220, 0.008);
-      sfx.wrong();
-      this.freezeUntil = this.time.now + 1600; // give time to read the explanation
-      const tip = this.levelWrong >= 2 ? `  Tip: ${this.rule.hint}` : '';
-      this.showExplain(`Oops! ${this.rule.why(cell.tile)}${tip}`, '#ffd6e0');
-      this.loseLife();
+      this.wrongMunch(cell, x, y);
     }
   }
 
-  loseLife() {
-    this.run.lives--;
-    this.levelLost++;
-    // adaptive: every ship lost makes things a little easier, right now and for the next level
-    this.run.rating = clampRating(this.run.rating - ADAPT.lifeLost);
-    this.easeSteps++;
-    this.easeEnemies();
-    this.invulnUntil = this.time.now + 2000;
-    this.tweens.add({ targets: this.shipBody, alpha: 0.25, duration: 120, yoyo: true, repeat: 7, onComplete: () => this.shipBody.setAlpha(1) });
+  /** Wrong munch: record the miss, show the answer, then swap in a fresh tile. No lives to lose. */
+  wrongMunch(cell, x, y) {
+    this.levelWrong++;
+    this.run.totalWrong++;
+    this.combo = 0;
+    this.lastMunchAt = this.elapsed;
+    this.stepsSince = 0;
+    recordFact(cell.tile, false); // weak-spot tracking still learns from the miss
+    recordRule(this.rule.id, false);
+    this.struggle();
+    cell.rock.setTint(0xff6b6b);
+    this.tweens.add({ targets: cell.cont, x: x + 8, duration: 50, yoyo: true, repeat: 3, onComplete: () => cell.cont.setX(x) });
+    this.cameras.main.shake(220, 0.008);
+    sfx.wrong();
     this.updateHud();
-    if (this.run.lives <= 0) this.gameOver();
+    this.showAnswer(cell);
   }
 
+  /** Adaptive: a mistake or an enemy bump eases the difficulty a little, right away and for later. */
+  struggle() {
+    this.run.rating = clampRating(this.run.rating - ADAPT.missDip);
+    this.easeSteps++;
+    this.easeEnemies();
+  }
+
+  showAnswer(cell) {
+    const t = cell.tile;
+    const c = this.add.container(W / 2, 410).setDepth(75);
+    const dim = this.add.rectangle(0, 0, W, H, 0x05031a, 0.55);
+    const bg = panel(this, 0, 0, 760, 330, { fill: 0x1a1150, border: 0xffd23f, radius: 28 });
+    c.add([dim, bg]);
+    c.add(txt(this, 0, -118, 'Oops! Here is the answer:', 30, '#ffb3c1'));
+    c.add(txt(this, 0, -42, answerLine(t), t.kind === 'num' ? 84 : 76, '#ffd23f', { strokeThickness: 10 }));
+    const why = this.rule.why(t);
+    c.add(txt(this, 0, 40, why, why.length > 60 ? 22 : 26, '#ffffff', { wordWrap: { width: 700 } }));
+    c.add(txt(this, 0, 118, 'A new rock is coming!   (tap to keep going)', 22, '#80ffdb'));
+    c.setScale(0.8).setAlpha(0);
+    this.tweens.add({ targets: c, scale: 1, alpha: 1, duration: 220, ease: 'Back.Out' });
+    this.answerCard = { c, cell, shownAt: this.time.now, shownReal: performance.now() };
+  }
+
+  dismissAnswer() {
+    const a = this.answerCard;
+    if (!a || a.closing) return;
+    a.closing = true;
+    this.tweens.add({ targets: a.c, alpha: 0, duration: 180, onComplete: () => a.c.destroy() });
+    this.answerCard = null;
+    this.replaceTile(a.cell);
+  }
+
+  /** Swaps the wrong tile for a new option so the board stays playable. */
+  replaceTile(cell) {
+    const avoid = this.cells.filter((o) => o !== cell && !o.munched).map((o) => o.tile.label);
+    const t = replacementTile(this.rule, this.cfg, avoid);
+    const wasCorrect = cell.correct;
+    cell.tile = t;
+    cell.correct = t.correct;
+    cell.munched = false;
+    if (t.correct && !wasCorrect) this.remaining++;
+    if (!t.correct && wasCorrect) this.remaining--;
+    const len = t.label.length;
+    cell.label.setText(t.label).setFontSize(len >= 8 ? 27 : len >= 6 ? 31 : 38);
+    cell.rock.clearTint();
+    this.tweens.killTweensOf(cell.cont);
+    cell.cont.setAngle(0).setAlpha(1).setScale(0);
+    this.tweens.add({ targets: cell.cont, scale: 1, duration: 380, ease: 'Back.Out' });
+    this.sparks.explode(12, cell.cont.x, cell.cont.y);
+    this.updateHud();
+  }
+
+  /** Enemy bump: gentle knock-back and a flicker. No lives, no game over. */
   checkCollisions() {
-    if (!this.canAct() || this.time.now < this.invulnUntil) return;
+    if (!this.canAct() || this.time.now < this.bumpGuardUntil) return;
     const hit = this.enemies.find((e) => e.c === this.player.c && e.r === this.player.r);
     if (!hit) return;
     this.levelHits++;
+    this.run.totalBumps = (this.run.totalBumps || 0) + 1;
+    this.bumpGuardUntil = this.time.now + 1500;
     sfx.hit();
     this.combo = 0;
-    this.cameras.main.shake(300, 0.012);
-    this.cameras.main.flash(180, 255, 60, 90);
-    this.sparks.explode(20, this.ship.x, this.ship.y);
-    this.showExplain((hit.type === 'drone' ? 'ZAP! A Drone hit you. Watch where it flies!' : 'GLOOP! A Glober caught you. Keep moving!') + ' The enemies will slow down.', '#ffb3c1');
-    this.relocate(hit);
-    this.loseLife();
+    this.cameras.main.shake(200, 0.008);
+    this.sparks.explode(14, this.ship.x, this.ship.y);
+    this.tweens.add({ targets: this.shipBody, alpha: 0.25, duration: 120, yoyo: true, repeat: 6, onComplete: () => this.shipBody.setAlpha(1) });
+    this.knockBack();
+    this.relocate(hit); // the enemy zips away so it does not sit on top of him
+    this.struggle();
+    this.floatText(Phaser.Math.Clamp(this.ship.x, 160, W - 160), this.ship.y - 40, hit.type === 'drone' ? 'Bump! Watch the Drone!' : 'Bump! Watch the Glober!', '#ffb3c1', 24);
+    this.updateHud();
+  }
+
+  knockBack() {
+    const back = this.prevPos;
+    if (!back || (back.c === this.player.c && back.r === this.player.r)) return;
+    if (this.enemies.some((e) => e.c === back.c && e.r === back.r)) return;
+    const from = { c: this.player.c, r: this.player.r };
+    this.player.c = back.c;
+    this.player.r = back.r;
+    this.prevPos = from;
+    const { x, y } = this.cellPos(back.c, back.r);
+    this.tweens.killTweensOf(this.ship);
+    this.tweens.add({ targets: this.frame, x, y, duration: 160, ease: 'Quad.Out' });
+    this.tweens.add({ targets: this.ship, x: x + SHIP_OFFSET.x, y: y + SHIP_OFFSET.y, duration: 180, ease: 'Quad.Out', onComplete: () => { this.moving = false; } });
   }
 
   relocate(e) {
@@ -427,12 +545,12 @@ export default class GameScene extends Phaser.Scene {
   }
 
   // ---------- enemies ----------
-  /** After a ship is lost: enemies step slower, and after a couple of losses one flies away. */
+  /** After mistakes / bumps: enemies step slower, and after a couple of them one flies away. */
   easeEnemies() {
     for (const e of this.enemies) {
-      if (e.timer) e.timer.delay = e.baseDelay * (1 + ENEMY.easePerDeath * this.easeSteps);
+      if (e.timer) e.timer.delay = e.baseDelay * (1 + ENEMY.easePerMiss * this.easeSteps);
     }
-    if (this.easeSteps >= ENEMY.removeAtDeaths && this.enemies.length > 1) {
+    if (this.easeSteps >= ENEMY.removeAtMisses && this.enemies.length > 1) {
       const gone = this.enemies.find((e) => e.type === 'alien') || this.enemies[this.enemies.length - 1];
       this.enemies = this.enemies.filter((e) => e !== gone);
       if (gone.timer) gone.timer.remove();
@@ -493,9 +611,8 @@ export default class GameScene extends Phaser.Scene {
     this.stopEnemies();
     const timeBonus = this.timeBonus();
     const perfect = this.levelWrong === 0 ? 500 : 0;
-    const bonusLife = (this.run.level === 2 || this.run.level % 3 === 0) && this.run.lives < MAX_LIVES;
     this.run.score += timeBonus + perfect;
-    // adaptive rating: a clean/fast level steps up, a rough one holds or eases (ships lost already dipped it)
+    // adaptive rating: a clean/fast level steps up, a rough one holds or eases (mistakes and bumps already dipped it)
     const seconds = Math.round(this.elapsed / 1000);
     const adapt = ratingAfterLevel({
       rating: this.run.rating, eff: this.eff, correct: this.levelCorrect, wrong: this.levelWrong,
@@ -524,7 +641,7 @@ export default class GameScene extends Phaser.Scene {
           run: this.run,
           summary: {
             level: this.run.level, correct: this.levelCorrect, wrong: this.levelWrong,
-            timeBonus, perfect, bonusLife, word: this.rule.word, seconds,
+            timeBonus, perfect, word: this.rule.word, seconds, bumps: this.levelHits,
             tier: this.cfg.tierIndex, tierAfter, tierName: TIERS[tierAfter].name, rankUp: tierAfter > this.tierBefore,
             beaten: this.beatenNow.slice(),
           },
@@ -533,20 +650,39 @@ export default class GameScene extends Phaser.Scene {
     });
   }
 
-  gameOver() {
+  // ---------- quit to the summary screen ----------
+  askQuit() {
+    if (this.quitConfirm || this.ended) return;
+    if (this.answerCard) this.dismissAnswer();
+    this.wasPaused = this.paused;
+    if (!this.paused) { this.paused = true; this.time.paused = true; this.tweens.pauseAll(); }
+    const c = this.add.container(0, 0).setDepth(90);
+    c.add(this.add.rectangle(W / 2, H / 2, W, H, 0x05031a, 0.7).setInteractive());
+    c.add(panel(this, W / 2, 390, 640, 320));
+    c.add(txt(this, W / 2, 300, 'FINISH AND SEE YOUR SCORE?', 36, '#ffd23f'));
+    c.add(txt(this, W / 2, 360, `Score: ${this.run.score.toLocaleString()}    Level ${this.run.level}`, 26, '#ffffff'));
+    c.add(makeButton(this, W / 2 - 150, 460, 250, 74, 'YES, FINISH', () => this.endSession(), { color: 0x06c48f, fontSize: 28 }));
+    c.add(makeButton(this, W / 2 + 150, 460, 230, 74, 'KEEP PLAYING', () => this.closeQuit(), { color: 0x3a86ff, fontSize: 26 }));
+    this.quitConfirm = c;
+  }
+
+  closeQuit() {
+    if (!this.quitConfirm) return;
+    this.quitConfirm.destroy();
+    this.quitConfirm = null;
+    if (!this.wasPaused) { this.paused = false; this.time.paused = false; this.tweens.resumeAll(); }
+  }
+
+  endSession() {
+    if (this.ended) return;
     this.ended = true;
-    // next game starts a bit lower than where this one ended
+    if (this.quitConfirm) { this.quitConfirm.destroy(); this.quitConfirm = null; }
+    this.paused = false;
+    this.time.paused = false;
+    this.tweens.resumeAll();
     setStartRating(this.run.rating - ADAPT.restartDrop);
     this.stopEnemies();
-    sfx.gameOver();
-    this.sparks.explode(40, this.ship.x, this.ship.y);
-    this.tweens.add({ targets: this.ship, alpha: 0, scale: 2, angle: 180, duration: 600 });
-    const t = txt(this, W / 2, 400, 'OUT OF SHIPS!', 80, '#ff4d6d', { strokeThickness: 12 }).setDepth(80).setScale(0);
-    this.tweens.add({ targets: t, scale: 1, duration: 500, ease: 'Back.Out' });
-    this.time.delayedCall(2600, () => {
-      this.cameras.main.fadeOut(300, 11, 6, 48);
-      this.cameras.main.once('camerafadeoutcomplete', () => this.scene.start('GameOver', { run: this.run }));
-    });
+    this.scene.start('GameOver', { run: this.run });
   }
 
   // ---------- HUD / fx ----------
@@ -558,7 +694,6 @@ export default class GameScene extends Phaser.Scene {
     const mult = Math.min(5, 1 + Math.floor((Math.max(1, this.combo) - 1) / 3));
     this.comboText.setText(this.combo > 0 ? `COMBO ${this.combo}  x${mult}` : 'COMBO -');
     this.leftText.setText(`LEFT: ${this.remaining}`);
-    this.lifeIcons.forEach((img, i) => img.setVisible(i < this.run.lives));
     this.timeText.setText(`TIME +${this.timeBonus()}`);
   }
 
@@ -592,6 +727,8 @@ export default class GameScene extends Phaser.Scene {
 
   update(_t, delta) {
     this.starfield.update(delta);
+    // close the answer card after ~3 real seconds (Phaser's clock runs slow when frames are slow)
+    if (this.answerCard && !this.paused && performance.now() - this.answerCard.shownReal > 3000) this.dismissAnswer();
     if (this.canAct()) {
       this.elapsed += delta;
       const tb = this.timeBonus();

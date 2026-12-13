@@ -5,8 +5,7 @@ export const FONT = '"Trebuchet MS", "Segoe UI", Verdana, "DejaVu Sans", Arial, 
 // 6 x 5 asteroid field
 export const GRID = { cols: 6, rows: 5, cw: 150, ch: 108, x0: 62, y0: 142 };
 
-export const MAX_LIVES = 6;
-export const START_LIVES = 4; // a little extra cushion to build confidence
+// No lives: the player can never lose the game. Mistakes and enemy bumps only nudge the difficulty.
 
 /* ------------------------------------------------------------------------------------------
  * DIFFICULTY TIERS  (edit these to retune the game)
@@ -85,13 +84,13 @@ export const TIERS = [
 
 /* ADAPTIVE RULES: how the rating moves. Rating is kept between 0 and (number of tiers). */
 export const ADAPT = {
-  lifeLost: 0.3,       // rating dips right away for every ship lost (wrong munch OR enemy hit)
+  missDip: 0.3,        // rating dips right away after every wrong munch or enemy bump
   clean: 0.9,          // level with no wrong munches and no enemy hits
   fastBonus: 0.3,      // extra for a clean level finished quickly...
   fastRatio: 0.5,      // ...faster than this share of the "par" time
-  good: 0.45,          // accuracy >= goodAcc and at most 1 ship lost
+  good: 0.45,          // accuracy >= goodAcc and at most 1 mistake or bump
   goodAcc: 0.85,
-  okay: 0.3,           // accuracy >= okAcc and at most 2 ships lost (about the 80% sweet spot)
+  okay: 0.3,           // accuracy >= okAcc and at most 2 mistakes or bumps (about the 80% sweet spot)
   okAcc: 0.7,
   struggle: -0.2,      // anything worse: a little extra step down
   restartDrop: 1.0,    // the next game starts this much below where the last one ended
@@ -108,6 +107,6 @@ export const ENEMY = {
   patrolAt: [2.2, 3.6, 5.0],   // 1 drone to start, +1 at each of these
   chaseAt: [2.5, 4.0, 5.2],    // globers (chasers) join at these
   patrolMsBase: 2000, chaseMsBase: 2300, perRating: 260, patrolMin: 700, chaseMin: 800,
-  easePerDeath: 0.15,          // each ship lost in a level makes enemies 15% slower...
-  removeAtDeaths: 2,           // ...and after this many, one enemy flies away
+  easePerMiss: 0.15,           // each wrong munch or bump in a level makes enemies 15% slower...
+  removeAtMisses: 2,           // ...and after this many, one enemy flies away
 };

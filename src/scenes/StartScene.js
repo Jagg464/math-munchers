@@ -91,13 +91,14 @@ export default class StartScene extends Phaser.Scene {
       '1. Read the MISSION at the top of the screen.',
       '2. Fly with the ARROW keys or W A S D.',
       '    Tablet: tap a rock next to you, swipe, or use the arrows.',
-      '3. Press SPACE (or tap your rock, or MUNCH!) to munch.',
+      '3. Press SPACE or ENTER, or tap the MUNCH! button.',
       '4. Munch EVERY rock that matches the mission to win the level.',
-      '5. A wrong munch or a crash costs one ship.',
+      '5. Oops? You see the answer, and a new rock pops in.',
+      '6. Enemies only bump you back. You can never lose!',
       'COMBO: munch right answers in a row for x2, x3, x4 points!',
-      'Go fast for a TIME BONUS.   P = pause.',
+      'Go fast for a TIME BONUS.  P = pause.  MENU = finish.',
     ];
-    lines.forEach((s, i) => c.add(txt(this, 110, 160 + i * 44, s, 24, i >= 6 ? '#7bdff2' : '#ffffff').setOrigin(0, 0.5)));
+    lines.forEach((s, i) => c.add(txt(this, 110, 146 + i * 40, s, 24, i >= 6 ? '#7bdff2' : '#ffffff').setOrigin(0, 0.5)));
     c.add(this.add.image(200, 545, 'drone').setScale(0.9));
     c.add(txt(this, 250, 545, 'DRONE: flies back and forth', 24, '#ff8fa3').setOrigin(0, 0.5));
     c.add(this.add.image(200, 615, 'alien').setScale(0.85));

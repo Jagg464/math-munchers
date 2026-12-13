@@ -1,6 +1,5 @@
 import Phaser from 'phaser';
-import { W } from '../config.js';
-import { TIERS } from '../config.js';
+import { W, TIERS } from '../config.js';
 import { Starfield } from '../ui/Starfield.js';
 import { txt, panel, makeButton } from '../ui/ui.js';
 import { getBest, saveBest } from '../storage.js';
@@ -8,6 +7,7 @@ import { getStartRating, practiceNote } from '../logic/progress.js';
 import { tierIndex } from '../logic/levels.js';
 import { pick } from '../logic/rules.js';
 
+/** Session summary, shown when the player presses MENU -> YES, FINISH. Nobody can lose. */
 export default class GameOverScene extends Phaser.Scene {
   constructor() { super('GameOver'); }
 
@@ -22,8 +22,8 @@ export default class GameOverScene extends Phaser.Scene {
     const best = getBest();
 
     panel(this, W / 2, 410, 820, 720);
-    txt(this, W / 2, 118, 'GAME OVER', 80, '#ff4d6d', { strokeThickness: 12 });
-    txt(this, W / 2, 190, pick(['Great flying, Ranger!', 'Your math power is growing!', 'Every munch makes you stronger!']), 28, '#7bdff2');
+    txt(this, W / 2, 118, 'GREAT FLYING!', 76, '#ffd23f', { strokeThickness: 12 });
+    txt(this, W / 2, 190, pick(['Nice work, Ranger!', 'Your math power is growing!', 'Every munch makes you stronger!']), 28, '#7bdff2');
     txt(this, W / 2, 240, `You reached LEVEL ${run.level}`, 30, '#ffffff');
     txt(this, W / 2, 292, 'SCORE', 26, '#b8b5ff');
     const score = txt(this, W / 2, 340, '0', 64, '#ffe066', { strokeThickness: 10 });
@@ -44,7 +44,6 @@ export default class GameOverScene extends Phaser.Scene {
       }).setDepth(-1);
     }
 
-    // gentle restart + practice spots
     const nextTier = TIERS[tierIndex(getStartRating())].name;
     const beaten = [...new Set(run.beaten || [])];
     if (beaten.length) txt(this, W / 2, 565, `★ You beat ${beaten.slice(0, 4).join(', ')}! ★`, 24, '#80ffdb');
@@ -57,6 +56,7 @@ export default class GameOverScene extends Phaser.Scene {
     txt(this, W / 2, 750, 'ENTER = play again   •   ESC = menu', 20, '#b8b5ff');
 
     this.input.keyboard.on('keydown', (e) => {
+      if (e.repeat) return;
       if (e.code === 'Enter' || e.code === 'Space') this.go('Game');
       else if (e.code === 'Escape') this.go('Start');
     });

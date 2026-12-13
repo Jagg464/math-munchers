@@ -23,7 +23,7 @@ const st = (page) => page.evaluate(() => {
   return {
     active, started: inGame && s.started, ended: inGame && s.ended, player: inGame ? s.player : null,
     rating: inGame ? s.run.rating : null, lives: inGame ? s.run.lives : null, level: inGame ? s.run.level : null,
-    remaining: inGame ? s.remaining : null, ease: inGame ? s.easeSteps : null, eff: inGame ? s.eff : null,
+    remaining: inGame ? s.remaining : null, ease: inGame ? s.easeSteps : null, eff: inGame ? s.eff : null, bumps: inGame ? s.levelHits : null, card: inGame ? !!s.answerCard : null,
     tier: inGame ? s.cfg.tierName : null, grade: inGame ? s.cfg.grade : null, rule: inGame ? s.rule.text : null, ruleId: inGame ? s.rule.id : null,
     enemies: inGame ? s.enemies.map((e) => ({ type: e.type, delay: e.timer ? e.timer.delay : null, base: e.baseDelay })) : [],
     cells: inGame ? s.cells.map((c) => ({ c: c.c, r: c.r, correct: c.correct, munched: c.munched, label: c.tile.label, kind: c.tile.kind, key: c.tile.key, value: c.tile.value, x: c.tile.x, y: c.tile.y })) : [],
@@ -41,13 +41,22 @@ async function goTo(page, c, r) {
   }
   return false;
 }
-const calm = (page) => page.evaluate(() => { window.__mmGame.freezeUntil = 1e12; window.__mmGame.invulnUntil = 1e12; }); // no enemy surprises while testing
+const calm = (page) => page.evaluate(() => { window.__mmGame.freezeUntil = 1e12; window.__mmGame.bumpGuardUntil = 1e12; }); // no enemy surprises while testing
 async function clearLevel(page) {
   await calm(page);
   for (const cell of (await st(page)).cells.filter((c) => c.correct && !c.munched)) {
     if (!(await goTo(page, cell.c, cell.r))) break;
     await page.keyboard.press('Space'); await page.sleep(190);
   }
+}
+async function dismissCard(page, ms = 12000) { // wait for the wrong-answer card, then tap it away
+  const t0 = Date.now();
+  while (Date.now() - t0 < 4000 && !(await page.evaluate(() => !!window.__mmGame.answerCard))) await page.sleep(100);
+  await page.sleep(450);
+  const box = await page.locator('canvas').boundingBox();
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.2);
+  while (Date.now() - t0 < ms && (await page.evaluate(() => !!window.__mmGame.answerCard))) await page.sleep(100);
+  await page.sleep(300);
 }
 async function waitScene(page, key, ms = 25000) {
   const t0 = Date.now();
@@ -57,8 +66,9 @@ async function waitScene(page, key, ms = 25000) {
 async function wrongMunch(page) {
   const w = (await st(page)).cells.find((c) => !c.correct && !c.munched);
   await goTo(page, w.c, w.r);
-  await page.evaluate(() => { window.__mmGame.freezeUntil = 1e12; window.__mmGame.invulnUntil = 0; });
+  await page.evaluate(() => { window.__mmGame.freezeUntil = 1e12; window.__mmGame.bumpGuardUntil = 1e12; });
   await page.keyboard.press('Space'); await page.sleep(350);
+  await dismissCard(page);
   return w;
 }
 async function startGame(page) {
@@ -152,14 +162,14 @@ console.log('\n== B. returning player, mistakes ==');
   await page.context().close();
 }
 
-/* ===== C. high tier: enemy count eases, game over restarts lower ===== */
-console.log('\n== C. high tier, deaths ==');
+/* ===== C. high tier: enemy easing, bumps never kill, MENU ends the session ===== */
+console.log('\n== C. high tier, bumps, menu ==');
 {
   const page = await newPage();
   await page.goto(URL, { waitUntil: 'networkidle' });
   await seed(page, { ...blank, rating: 4.0, levels: 8 });
   await page.evaluate(() => {
-    const run = { level: 7, score: 4000, lives: 4, totalCorrect: 40, totalWrong: 3, bestCombo: 8, rating: 5.0, startRating: 4, lastEff: 4.6, lastRule: null, beaten: [] };
+    const run = { level: 7, score: 4000, totalCorrect: 40, totalWrong: 3, bestCombo: 8, rating: 5.0, startRating: 4, lastEff: 4.6, lastRule: null, beaten: [] };
     window.__mathMunchers.scene.getScenes(true).forEach((x) => x.scene.start('Game', { run }));
   });
   await page.sleep(1800); await page.keyboard.press('Space'); await page.sleep(500);
@@ -170,18 +180,39 @@ console.log('\n== C. high tier, deaths ==');
   await calm(page);
   await wrongMunch(page); await wrongMunch(page);
   s = await st(page);
-  check(s.ease === 2 && s.enemies.length === n0 - 1, 'after 2 lost ships one enemy flies away (' + n0 + ' -> ' + s.enemies.length + ')');
-  check(Math.abs(s.rating - 4.4) < 1e-6, 'rating dipped 0.3 per lost ship: 5.0 -> ' + s.rating);
-  const dying = await page.evaluate(() => { window.__mmGame.run.lives = 1; return window.__mmGame.run.rating; });
-  await wrongMunch(page);
-  check(await waitScene(page, 'GameOver'), 'game over reached');
+  check(s.ease === 2 && s.enemies.length === n0 - 1, 'after 2 mistakes one enemy flies away (' + n0 + ' -> ' + s.enemies.length + ')');
+  check(Math.abs(s.rating - 4.4) < 1e-6, 'rating dipped 0.3 per mistake: 5.0 -> ' + s.rating);
+  // enemy bump: put an enemy on the ship
+  const bump = await page.evaluate(() => {
+    const g = window.__mmGame; const e = g.enemies[0];
+    g.prevPos = { c: g.player.c, r: g.player.r };
+    e.c = g.player.c; e.r = g.player.r; g.bumpGuardUntil = 0;
+    const before = { rating: g.run.rating, bumps: g.levelHits };
+    g.checkCollisions();
+    return { before, after: { rating: g.run.rating, bumps: g.levelHits }, ended: g.ended, active: window.__mathMunchers.scene.getScenes(true).map((x) => x.scene.key) };
+  });
+  await page.sleep(400);
+  s = await st(page);
+  check(bump.after.bumps === bump.before.bumps + 1 && !bump.ended && s.active[0] === 'Game', 'an enemy bump does not end the game (bumps ' + bump.after.bumps + ')');
+  check(bump.after.rating < bump.before.rating, 'an enemy bump eases the rating: ' + bump.before.rating.toFixed(2) + ' -> ' + bump.after.rating.toFixed(2));
+  for (let i = 0; i < 6; i++) { await wrongMunch(page); }
+  s = await st(page);
+  check(s.active[0] === 'Game' && !s.ended, 'many mistakes never cause a game over');
+  // MENU -> finish -> summary saves the high score
+  const box = await page.locator('canvas').boundingBox(); const sc = box.width / 1024;
+  await page.mouse.click(box.x + 661 * sc, box.y + 748 * sc); await page.sleep(500);
+  await shot(page, '15-menu-finish-confirm');
+  await page.mouse.click(box.x + (512 - 150) * sc, box.y + 460 * sc);
+  check(await waitScene(page, 'GameOver'), 'MENU -> YES, FINISH shows the session summary');
+  await page.sleep(1200);
+  const best = await page.evaluate(() => localStorage.getItem('mathMunchers2.best'));
+  check(Number(best) >= 4000, 'summary saved the high score (' + best + ')');
+  await shot(page, '07-session-summary');
   const saved = (await progress(page)).rating;
-  check(saved < dying - 0.9, 'next game starts lower: died at rating ' + (dying - 0.3).toFixed(2) + ', saved ' + saved);
-  await page.sleep(500); await shot(page, '07-game-over');
   await page.keyboard.press('Enter');
   await waitScene(page, 'Game'); await page.sleep(800);
   const run = await page.evaluate(() => window.__mmGame.run);
-  check(Math.abs(run.rating - saved) < 1e-6 && run.lives === 4, 'play again starts at the saved lower rating ' + run.rating + ' with 4 ships');
+  check(Math.abs(run.rating - saved) < 1e-6 && run.lives === undefined, 'play again starts at the saved rating ' + run.rating + ' and has no lives');
   await page.context().close();
 }
 
@@ -251,6 +282,172 @@ console.log('\n== F. tablet portrait ==');
   const after = (await st(page)).player;
   check(before.r === 0 && after.r === 1, 'touch: D-pad moves the ship');
   await shot(page, '08-tablet-portrait');
+  await page.context().close();
+}
+
+
+/* ===== G. stray munch: only MUNCH!/Space/Enter munch, never taps, swipes, holds ===== */
+console.log('\n== G. stray munch checks ==');
+{
+  const page = await newPage({ viewport: { width: 1024, height: 800 }, hasTouch: true });
+  await page.goto(URL, { waitUntil: 'networkidle' }); await page.sleep(1300);
+  await page.evaluate(() => localStorage.clear()); await page.reload({ waitUntil: 'networkidle' }); await page.sleep(1300);
+  const box = await page.locator('canvas').boundingBox(); const sc = box.width / 1024;
+  const X = (x) => box.x + x * sc, Y = (y) => box.y + y * sc;
+  const cell = (c, r) => [X(62 + c * 150 + 75), Y(142 + r * 108 + 54)];
+  const counts = () => page.evaluate(() => { const g = window.__mmGame; return { munches: g.run.totalCorrect + g.run.totalWrong, p: { ...g.player }, started: g.started, card: !!g.answerCard }; });
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i })) });
+  async function swipe(x1, y1, x2, y2, steps = 8) {
+    await touch('touchStart', [[x1, y1]]);
+    for (let i = 1; i <= steps; i++) { await touch('touchMove', [[x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps]]); await page.sleep(16); }
+    await touch('touchEnd', []);
+  }
+
+  // hold Enter from the menu: starts the game and the level, must not munch
+  await page.keyboard.press('Enter'); await page.sleep(1800); // menu -> level intro
+  await page.keyboard.down('Space'); await page.sleep(1600);   // hold Space on the intro: starts the level, must not munch
+  await page.keyboard.up('Space'); await page.sleep(400);
+  let c = await counts();
+  check(c.started && c.munches === 0, 'holding Space on the level intro starts the level without munching (munches ' + c.munches + ')');
+  await calm(page);
+
+  // tap own tile (touch)
+  let [x, y] = cell(c.p.c, c.p.r);
+  await touch('touchStart', [[x, y]]); await page.sleep(80); await touch('touchEnd', []); await page.sleep(300);
+  let c2 = await counts();
+  check(c2.munches === 0, 'touch tap on the ship\'s own tile does not munch');
+
+  // tap a neighbour: moves only
+  [x, y] = cell(c.p.c + 1, c.p.r);
+  await touch('touchStart', [[x, y]]); await page.sleep(60); await touch('touchEnd', []); await page.sleep(300);
+  c2 = await counts();
+  check(c2.p.c === c.p.c + 1 && c2.munches === 0, 'touch tap on the next tile moves there and does not munch');
+
+  // tap the tile it just moved to, again and again
+  for (let i = 0; i < 3; i++) { await touch('touchStart', [[x, y]]); await page.sleep(60); await touch('touchEnd', []); await page.sleep(200); }
+  c2 = await counts();
+  check(c2.munches === 0, 'repeated taps on the current tile never munch');
+
+  // swipes in 4 directions, including a swipe that starts on the current tile
+  let [sx, sy] = cell(c2.p.c, c2.p.r);
+  await swipe(sx, sy, sx + 120, sy); await page.sleep(300);
+  [sx, sy] = cell((await counts()).p.c, (await counts()).p.r);
+  await swipe(sx, sy, sx, sy + 110); await page.sleep(300);
+  [sx, sy] = cell((await counts()).p.c, (await counts()).p.r);
+  await swipe(sx, sy, sx - 120, sy); await page.sleep(300);
+  // short swipe (< 40px) that ends on the current tile
+  [sx, sy] = cell((await counts()).p.c, (await counts()).p.r);
+  await swipe(sx - 10, sy, sx + 15, sy, 4); await page.sleep(300);
+  // swipe out and back to the start
+  await swipe(sx, sy, sx + 90, sy); await page.sleep(50);
+  c2 = await counts();
+  check(c2.munches === 0, 'swipes (incl. short ones and swipes starting on the current tile) never munch');
+
+  // swipe that starts on the field and ends on the MUNCH! button
+  [sx, sy] = cell(3, 4);
+  await swipe(sx, sy, X(875), Y(748), 12); await page.sleep(300);
+  c2 = await counts();
+  check(c2.munches === 0, 'a swipe that ends on the MUNCH! button does not munch');
+
+  // press MUNCH!, slide off, release elsewhere
+  await touch('touchStart', [[X(875), Y(748)]]); await page.sleep(40);
+  await touch('touchMove', [[X(800), Y(748)]]); await touch('touchMove', [[X(700), Y(600)]]); await page.sleep(40);
+  await touch('touchEnd', []); await page.sleep(300);
+  c2 = await counts();
+  check(c2.munches === 0, 'pressing MUNCH! and sliding away does not munch');
+
+  // two fingers: one on the current tile, one elsewhere
+  [sx, sy] = cell(c2.p.c, c2.p.r);
+  const [ox, oy] = cell(Math.min(5, c2.p.c + 1), Math.min(4, c2.p.r + 1));
+  await touch('touchStart', [[sx, sy]]); await page.sleep(40);
+  await touch('touchStart', [[sx, sy], [ox, oy]]); await page.sleep(40);
+  await touch('touchEnd', [[ox, oy]]); await page.sleep(40);
+  await touch('touchEnd', []); await page.sleep(300);
+  c2 = await counts();
+  check(c2.munches === 0, 'multi-touch on the field never munches');
+
+  // long press on current tile
+  [sx, sy] = cell(c2.p.c, c2.p.r);
+  await touch('touchStart', [[sx, sy]]); await page.sleep(1500); await touch('touchEnd', []); await page.sleep(300);
+  c2 = await counts();
+  check(c2.munches === 0, 'long-pressing the current tile does not munch');
+
+  // held Space: exactly one munch
+  await page.keyboard.down('Space'); await page.sleep(1500); await page.keyboard.up('Space'); await page.sleep(300);
+  c2 = await counts();
+  check(c2.munches === 1, 'holding Space munches exactly once (munches ' + c2.munches + ')');
+  if (c2.card) { await dismissCard(page); }
+
+  // move to a tile that is not munched yet (re-munching an empty spot is not a munch)
+  const freshTile = async () => {
+    const s = await st(page);
+    const cell = s.cells.find((c) => !c.munched && (c.c !== s.player.c || c.r !== s.player.r));
+    if (cell) await goTo(page, cell.c, cell.r);
+    await calm(page);
+  };
+  await freshTile();
+
+  // held Enter: exactly one more
+  await page.keyboard.down('Enter'); await page.sleep(1500); await page.keyboard.up('Enter'); await page.sleep(300);
+  c2 = await counts();
+  check(c2.munches === 2, 'holding Enter munches exactly once more (munches ' + c2.munches + ')');
+  if (c2.card) { await dismissCard(page); }
+
+  await freshTile();
+
+  // deliberate tap on MUNCH!
+  await touch('touchStart', [[X(875), Y(748)]]); await page.sleep(60); await touch('touchEnd', []); await page.sleep(300);
+  c2 = await counts();
+  check(c2.munches === 3, 'a tap on the MUNCH! button munches (munches ' + c2.munches + ')');
+  if (c2.card) { await dismissCard(page); }
+  await page.context().close();
+}
+
+/* ===== H. wrong answer: shows the answer, then replaces the tile; miss recorded ===== */
+console.log('\n== H. wrong answer ==');
+{
+  const page = await newPage();
+  await page.goto(URL, { waitUntil: 'networkidle' });
+  await seed(page, { ...blank, rating: 3.0, levels: 5 });
+  await page.evaluate(() => {
+    const run = { level: 5, score: 0, totalCorrect: 0, totalWrong: 0, bestCombo: 0, rating: 3.0, startRating: 3.0, lastEff: 2.8, lastRule: null, beaten: [] };
+    window.__mathMunchers.scene.getScenes(true).forEach((x) => x.scene.start('Game', { run }));
+  });
+  await page.sleep(1800); await page.keyboard.press('Space'); await page.sleep(500);
+  await calm(page);
+  const w = (await st(page)).cells.find((c) => !c.correct);
+  await goTo(page, w.c, w.r);
+  const remaining0 = (await st(page)).remaining;
+  console.log('   remaining before wrong munch', remaining0);
+  await page.keyboard.press('Space'); await page.sleep(700);
+  const card = await page.evaluate(() => { const a = window.__mmGame.answerCard; return a ? a.c.list.filter((o) => o.text).map((o) => o.text) : null; });
+  check(!!card && card[1].includes(String(w.value)), 'wrong munch shows the answer: ' + JSON.stringify(card && card[1]) + ' for tile ' + w.label);
+  await shot(page, '14-wrong-answer-popup');
+  const prog = await progress(page);
+  check(w.key ? !!(prog.facts[w.key] && prog.facts[w.key].miss >= 1) : true, 'the miss is recorded for practice (' + (w.key || 'plain number tile') + ')');
+  // movement is ignored while the card is up
+  const pBefore = (await st(page)).player;
+  await page.keyboard.press('ArrowRight'); await page.sleep(200);
+  check(!!(await st(page)).card, 'the card stays up while reading');
+  await page.keyboard.press('Space'); await page.sleep(700); // dismiss
+  let s = await st(page);
+  check(!s.card, 'a key press closes the card');
+  const after = s.cells.find((c) => c.c === w.c && c.r === w.r);
+  check(after.label !== w.label, 'the wrong tile is replaced by a new option: ' + w.label + ' -> ' + after.label);
+  check(s.player.c === pBefore.c && s.player.r === pBefore.r, 'closing the card does not move or munch');
+  const expected = remaining0 + (after.correct ? 1 : 0);
+  check(s.remaining === expected, 'LEFT count stays correct after the replacement (' + remaining0 + ' -> ' + s.remaining + ', new tile correct: ' + after.correct + ')');
+  // auto-dismiss after ~3 s
+  const w2 = s.cells.find((c) => !c.correct && !c.munched);
+  await goTo(page, w2.c, w2.r);
+  await page.keyboard.press('Space'); await page.sleep(500);
+  check(!!(await st(page)).card, 'second wrong munch shows the card again');
+  await page.sleep(3400);
+  s = await st(page);
+  const after2 = s.cells.find((c) => c.c === w2.c && c.r === w2.r);
+  check(!s.card && after2.label !== w2.label, 'the card closes by itself after about 3 s and the tile is replaced: ' + w2.label + ' -> ' + after2.label);
+  await shot(page, '13-hud-no-lives');
   await page.context().close();
 }
 

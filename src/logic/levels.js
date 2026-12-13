@@ -48,7 +48,7 @@ export function makeRule(cfg, { lastRule = null, weights = {}, weak = [] } = {})
 }
 
 /**
- * Rating change when a level is cleared. (Ships lost already nudged the rating down right away,
+ * Rating change when a level is cleared. (Mistakes and bumps already nudged the rating down right away,
  * so this is mostly the "he's doing well, step it up" part.)
  */
 export function ratingAfterLevel({ rating, eff, correct, wrong, hits, seconds, par }) {

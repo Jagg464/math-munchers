@@ -37,8 +37,9 @@ Progress is saved per browser (localStorage), so use the same browser/device to 
 | Action | Keyboard | Touch / mouse |
 | --- | --- | --- |
 | Move | Arrow keys or W A S D | Tap a rock next to you, swipe on the field, or use the on-screen arrow pad |
-| Munch | Space or Enter | Tap the rock you are on, or the big **MUNCH!** button |
+| Munch | Space or Enter (a fresh press; holding the key does not repeat it) | The big **MUNCH!** button only (tap it) |
 | Pause | P or Esc | PAUSE button |
+| Finish and see your score | - | MENU button (asks "Finish and see your score?") |
 | Sound on/off | M | SOUND button |
 | Start a level | Space / Enter | Tap anywhere |
 | Bonus question | 1, 2, 3 | Tap an answer |
@@ -48,15 +49,20 @@ Progress is saved per browser (localStorage), so use the same browser/device to 
 - **Mission**: the yellow banner says which asteroids to munch. "LEFT" shows how many are still out there.
 - **Right munch**: sparkle burst, +100 points × your combo multiplier.
 - **Combo**: right answers in a row raise the multiplier: x2 at 4 in a row, x3 at 7, up to x5.
-- **Wrong munch**: you lose a ship, the screen shakes, and a short explanation pops up
-  (for example "Oops! 23 is not a multiple of 5."). After a second mistake in a level it also shows a tip. Enemies freeze for a moment so there is time to read.
-- **Enemies**: red **Drones** fly back and forth; green **Globers** chase (they only show up at higher ranks). Touching one costs a ship, then you blink for 2 seconds of safe time.
-- **Ships**: you start with 4 (max 6). A bonus ship comes after level 2 and then every 3rd level.
+- **Wrong munch**: the screen shakes and a friendly card shows the answer in big letters, for example
+  "Oops! Here is the answer: **12 + 5 = 17**" plus a short reason ("12 + 5 = 17, not 10."). It stays about 3 seconds,
+  or until you tap it (or press Space/Enter). Then that tile is replaced by a new rock, so the board stays playable.
+  Nothing is lost except the combo. The miss is still saved for practice.
+- **Munching is always deliberate.** Only the MUNCH! button, Space or Enter munches. Tapping rocks, tapping the rock you
+  are on, swiping, sliding off the MUNCH! button, extra fingers and held keys never munch.
+- **Enemies**: red **Drones** fly back and forth; green **Globers** chase (they only show up at higher ranks). Touching one is
+  just a **bump**: the ship flickers and is knocked back one rock, the enemy zips away, and the combo resets. No score is lost.
+- **No lives, no dying.** There is no game over. Play as long as you like, then press **MENU** and "YES, FINISH" to see the
+  session summary (score, best, accuracy, practice spots). The best score is saved then.
 - **Level clear**: munch every matching rock. You get a **time bonus** (faster = more) and +500 for a **perfect** level.
 - **Between levels**: a Word Power card, and after every even level a bonus question
   ("Which word means ...?" or "Which spelling is right?", +250). Early on the words are 2nd-grade words
   (SUM, ADD, MORE, LESS, TOTAL, DIFFERENCE ...); later the 3rd-grade words (PRODUCT, FACTOR, QUOTIENT ...).
-- **Game over** when you run out of ships. The best score is saved in the browser.
 
 ## How the adaptive system works
 
@@ -75,13 +81,13 @@ How the rating moves:
 
 - **Gentle start.** A brand-new player starts at rating 0 (Starter). Level 1 and level 2 never go above rank
   Explorer, so the first two levels are always 2nd-grade content, even for a returning player with a high rating.
-- **A ship lost** (wrong munch or enemy hit) lowers the rating by 0.3 **right away**, and enemies in that level step 15% slower for each ship lost.
-  After 2 lost ships one enemy flies away.
-- **A cleared level** raises it: clean level +0.9 (+0.3 more if fast), accuracy of 85% or better with at most 1 ship lost +0.45,
+- **A wrong munch or an enemy bump** lowers the rating by 0.3 **right away**, and enemies in that level step 15% slower for each one.
+  After 2 of them one enemy flies away. A clean level (one that raises the rating the most) has no wrong munches and no bumps.
+- **A cleared level** raises it: clean level +0.9 (+0.3 more if fast), accuracy of 85% or better with at most 1 mistake or bump +0.45,
   about 70-85% accuracy +0.3, anything rougher -0.2. That settles near the "edge of what he can do" (around 80% accuracy).
 - **No big jumps.** The difficulty never rises by more than 1.5 between two levels.
-- **Not punishing.** The rating is saved after every level, and the next game starts **1.0 lower** than where the last one ended
-  (never below Starter). So after a game over, the next game warms up with easier levels and builds back up.
+- **Not punishing.** The rating is saved after every level and when a session is finished, and the next game starts **1.0 lower** than where the last one ended
+  (never below Starter). So after a finished session, the next game warms up with easier levels and builds back up.
 - Easier levels count for less: a clean level that was easier than his rating only raises it by 60% as much.
 
 ### Practice spots (light spaced repetition)
@@ -103,11 +109,10 @@ Everything is in **`src/config.js`**, with comments:
 
 - `TIERS` - the six ranks: which tile types appear, number limits, which missions each rank can use, number targets.
   Add, remove or reorder ranks here (the rank number is the position in the list).
-- `ADAPT` - how fast the rating moves (`lifeLost`, `clean`, `fastBonus`, accuracy limits), how far the next game drops
+- `ADAPT` - how fast the rating moves (`missDip`, `clean`, `fastBonus`, accuracy limits), how far the next game drops
   (`restartDrop`), the gentle-start caps (`warmupCaps`), what counts as a slow answer, how many correct munches beat a fact,
   and how many practice facts go on a board (`weakPerBoard`).
-- `ENEMY` - at which rating drones and globers are added, their speed, and how much they ease after a lost ship.
-- `START_LIVES`, `MAX_LIVES` - ships.
+- `ENEMY` - at which rating drones and globers are added, their speed, and how much they ease after a mistake or bump.
 
 Other places: mission types and tile generators in `src/logic/rules.js`, the vocabulary list (with a grade for each word) in
 `src/logic/vocab.js`, and the saved-progress code in `src/logic/progress.js`.
@@ -121,11 +126,11 @@ math-munchers/
 ├── vite.config.js             # base './', LAN dev server, build settings
 ├── src/
 │   ├── main.js                # Phaser game config (Scale.FIT, center) + scene list
-│   ├── config.js              # canvas, grid, lives, TIERS, ADAPT, ENEMY  (<- tune the game here)
+│   ├── config.js              # canvas, grid, TIERS, ADAPT, ENEMY  (<- tune the game here)
 │   ├── audio.js               # WebAudio sound effects (generated, no files)
 │   ├── storage.js             # localStorage: high score, mute
 │   ├── logic/
-│   │   ├── rules.js           # tile generators, mission rules, explanations, board builder
+│   │   ├── rules.js           # tile generators, mission rules, explanations, board builder, replacement tiles
 │   │   ├── levels.js          # effective difficulty, level config, mission choice, rating change
 │   │   ├── progress.js        # saved rating, practice facts/rules/words, reset
 │   │   └── vocab.js           # Word Power words (grade 2 and 3), misspellings, bonus questions
@@ -138,7 +143,7 @@ math-munchers/
 │       ├── StartScene.js      # title, PLAY, HOW TO PLAY, high score, rank, practice spots, parent reset
 │       ├── GameScene.js       # grid, ship, enemies, HUD, input, scoring, adaptive easing
 │       ├── LevelCompleteScene.js  # stats, rank up, beaten facts, Word Power card, bonus question
-│       └── GameOverScene.js   # score, best, practice spots, play again / menu
+│       └── GameOverScene.js   # session summary: score, best, practice spots, play again / menu
 ├── scripts/
 │   ├── logic-test.mjs         # no-browser tests (npm run test:logic)
 │   └── smoke-test.mjs         # headless Chromium test with Playwright (see below)
@@ -150,7 +155,8 @@ math-munchers/
 - `npm run test:logic` checks every rank and mission type over thousands of generated boards (values within 100,
   enough correct tiles, Starter is 2nd grade only), the rating rules, practice facts, words and reset.
 - `scripts/smoke-test.mjs` drives the real game in headless Chromium: a new player's 2nd-grade level 1, a clean level raising
-  difficulty, mistakes lowering it and slowing enemies, enemies flying away, game over restarting lower, practice facts and the
-  "You beat" message, the practice note and parent reset, and a tablet-portrait touch test. It needs Playwright installed
+  difficulty, mistakes lowering it and slowing enemies, enemies flying away, bumps never ending the game, MENU finishing a session and saving the high score, practice facts and the
+  "You beat" message, the practice note and parent reset, a tablet-portrait touch test, touch/swipe/held-key checks that nothing munches unless MUNCH!/Space/Enter is used,
+  and the wrong-answer card and tile replacement. It needs Playwright installed
   separately (`npm i -D playwright && npx playwright install chromium`) and a running dev server (`URL=http://localhost:5173/`).
 - Debug hooks: the Phaser game is `window.__mathMunchers`, the current level scene is `window.__mmGame`.

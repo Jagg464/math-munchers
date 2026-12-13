@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { W, MAX_LIVES } from '../config.js';
+import { W } from '../config.js';
 import { Starfield } from '../ui/Starfield.js';
 import { txt, panel, makeButton } from '../ui/ui.js';
 import { vocabFor, makeBonusQuestion } from '../logic/vocab.js';
@@ -22,7 +22,6 @@ export default class LevelCompleteScene extends Phaser.Scene {
     this.leaving = false;
     this.stage = 'summary';
     const s = this.summary;
-    if (s.bonusLife) this.run.lives = Math.min(MAX_LIVES, this.run.lives + 1);
 
     this.confetti = this.add.particles(0, -10, 'confetti', {
       x: { min: 0, max: W }, speedY: { min: 120, max: 260 }, speedX: { min: -60, max: 60 },
@@ -42,7 +41,6 @@ export default class LevelCompleteScene extends Phaser.Scene {
       [`Time bonus: +${s.timeBonus}`, '#80ffdb'],
     ];
     if (s.perfect) lines.push([`PERFECT! No mistakes: +${s.perfect}`, '#ffd23f']);
-    if (s.bonusLife) lines.push(['BONUS SHIP! +1 life', '#ff70a6']);
     if (s.beaten.length) lines.push([`★ You beat ${s.beaten.join(', ')}! ★`, '#80ffdb']);
     if (s.rankUp) lines.push([`RANK UP! New rank: ${s.tierName.toUpperCase()}`, '#ff9e00']);
     lines.push([`SCORE: ${this.run.score.toLocaleString()}`, '#ffe066']);
@@ -68,6 +66,7 @@ export default class LevelCompleteScene extends Phaser.Scene {
     this.page.add(this.nextBtn);
 
     this.input.keyboard.on('keydown', (e) => {
+      if (e.repeat) return; // holding a key must not skip ahead or pick an answer
       if (this.stage === 'question') {
         const idx = { Digit1: 0, Digit2: 1, Digit3: 2, Numpad1: 0, Numpad2: 1, Numpad3: 2 }[e.code];
         if (idx !== undefined) this.answer(idx);
@@ -126,7 +125,7 @@ export default class LevelCompleteScene extends Phaser.Scene {
       msg = [res.beat ? `★ You beat the word ${this.q.word}! +${BONUS_POINTS} ★` : `CORRECT! +${BONUS_POINTS}   Score: ${this.run.score.toLocaleString()}`, '#9ef01a'];
     } else {
       sfx.wrong();
-      msg = [`Good try! The answer is ${this.q.answer}. We'll practice it again.`, '#ffb3c1'];
+      msg = [`Good try! The correct spelling is ${this.q.answer}. We'll practice it again.`, '#ffb3c1'];
     }
     this.hintText.destroy();
     this.page.add(txt(this, W / 2, 640, msg[0], 28, msg[1]));

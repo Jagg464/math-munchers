@@ -301,3 +301,30 @@ export function buildBoard(rule, count, cfg, weak = [], maxWeak = MAX_WEAK_ON_BO
   }
   return shuffle(tiles);
 }
+
+/**
+ * A fresh tile to replace a wrong one. About 1 in 3 is a correct tile (so the board stays
+ * interesting), and it avoids labels that are already on the board when it can.
+ */
+export function replacementTile(rule, cfg, avoidLabels = []) {
+  const avoid = new Set(avoidLabels);
+  const want = Math.random() < 0.35;
+  let fallback = null;
+  for (let i = 0; i < 300; i++) {
+    const g = want && rule.genCorrect ? rule.genCorrect : rule.gen;
+    const t = g();
+    if (!t || !Number.isInteger(t.value) || t.value < 1 || t.value > 100) continue;
+    if (rule.check(t) !== want && i < 150) continue;
+    if (!fallback) fallback = t;
+    if (!avoid.has(t.label)) return { ...t, correct: rule.check(t) };
+  }
+  if (fallback) return { ...fallback, correct: rule.check(fallback) };
+  for (let v = 1; v <= 100; v++) { const t = num(v); if (!avoid.has(t.label)) return { ...t, correct: rule.check(t) }; }
+  const t = num(1);
+  return { ...t, correct: rule.check(t) };
+}
+
+/** "7 × 8 = 56" (or just "23" for a plain number tile): the answer to show after a wrong munch. */
+export function answerLine(t) {
+  return t.kind === 'num' ? `${t.value}` : `${t.label} = ${t.value}`;
+}
